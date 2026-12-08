@@ -8,6 +8,7 @@ mod metrics;
 mod oauth;
 mod poc_claim;
 mod social_graph;
+mod tiktok;
 mod verification;
 
 use axum::response::{IntoResponse, Response};
@@ -21,6 +22,7 @@ pub use metrics::*;
 pub use oauth::*;
 pub use poc_claim::*;
 pub use social_graph::*;
+pub use tiktok::*;
 pub use verification::*;
 
 use crate::error::ServiceError;

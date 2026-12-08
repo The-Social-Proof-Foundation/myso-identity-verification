@@ -71,7 +71,7 @@ pub fn parse_callback_params(query: &CallbackQuery) -> Result<(String, String), 
     Ok((code.to_string(), state.to_string()))
 }
 
-fn wants_json(headers: &HeaderMap) -> bool {
+pub(crate) fn wants_json(headers: &HeaderMap) -> bool {
     let accept = headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
@@ -113,7 +113,7 @@ fn escape_html(raw: &str) -> String {
         .collect()
 }
 
-fn callback_html_page(title: &str, heading: &str, detail: &str, ok: bool) -> Html<String> {
+pub(crate) fn callback_html_page(title: &str, heading: &str, detail: &str, ok: bool) -> Html<String> {
     let accent = if ok { "#22c55e" } else { "#ef4444" };
     let safe_title = escape_html(title);
     let safe_heading = escape_html(heading);

@@ -26,10 +26,12 @@ use myso_identity_verification::indexer::IndexerClient;
 use myso_identity_verification::dripdrop::DripdropInternalClient;
 use myso_identity_verification::facebook_api::FacebookApiClient;
 use myso_identity_verification::oauth::facebook::FacebookOAuthClient;
+use myso_identity_verification::oauth::tiktok::TikTokOAuthClient;
 use myso_identity_verification::oauth::x::XOAuthClient;
 use myso_identity_verification::relayer::Relayer;
 use myso_identity_verification::run_scheduler;
 use myso_identity_verification::state::AppState;
+use myso_identity_verification::tiktok_api::TikTokApiClient;
 use myso_identity_verification::x_api::XApiClient;
 
 const SCHEDULER_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
@@ -109,6 +111,21 @@ async fn main() -> Result<()> {
         } else {
             None
         },
+        tiktok_oauth: match (
+            &config.tiktok_client_key,
+            &config.tiktok_client_secret,
+            &config.tiktok_callback_url,
+        ) {
+            (Some(key), Some(secret), Some(callback)) => Some(Arc::new(TikTokOAuthClient::new(
+                key.clone(),
+                secret.clone(),
+                callback.clone(),
+                config.oauth_state_secret.clone(),
+                http.clone(),
+            ))),
+            _ => None,
+        },
+        tiktok_api: Arc::new(TikTokApiClient::new(http.clone())),
         dripdrop: config.dripdrop_internal_url.clone().map(|url| {
             Arc::new(DripdropInternalClient::new(
                 http,
@@ -189,6 +206,13 @@ fn build_router(state: AppState, allowed_origins: &[String]) -> Router {
             "/verification/poc/attest-for-beneficiary-transfer",
             post(handlers::poc_beneficiary_transfer_attest),
         )
+        .route("/oauth/tiktok/connect", post(handlers::tiktok_connect))
+        .route("/oauth/tiktok/callback", get(handlers::tiktok_callback))
+        .route("/oauth/tiktok/disconnect", post(handlers::tiktok_disconnect))
+        .route("/verification/tiktok", get(handlers::get_tiktok_verification))
+        .route("/verification/tiktok/metrics", post(handlers::refresh_tiktok_metrics))
+        .route("/verification/tiktok/wallet", get(handlers::tiktok_wallet_for_username))
+        .route("/tiktok/webhook", post(handlers::tiktok_webhook))
         .route("/verification/x", get(handlers::get_x_verification))
         .route("/verification/x/metrics", post(handlers::refresh_x_metrics))
         .route("/social-graph/x/matches", get(handlers::x_matches))

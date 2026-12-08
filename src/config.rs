@@ -19,6 +19,9 @@ pub struct BadgeAssets {
     pub ambassador_description: String,
     pub ambassador_media_url: String,
     pub ambassador_icon_url: String,
+    pub verified_tiktok_description: String,
+    pub verified_tiktok_media_url: String,
+    pub verified_tiktok_icon_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +39,9 @@ pub struct Config {
     pub facebook_app_id: Option<String>,
     pub facebook_app_secret: Option<String>,
     pub facebook_callback_url: Option<String>,
+    pub tiktok_client_key: Option<String>,
+    pub tiktok_client_secret: Option<String>,
+    pub tiktok_callback_url: Option<String>,
     pub dripdrop_internal_url: Option<String>,
     pub dripdrop_internal_api_key: Option<String>,
     pub share_campaign_check_delay_hours: u32,
@@ -94,6 +100,9 @@ impl Config {
             facebook_app_id: optional_env("FACEBOOK_APP_ID"),
             facebook_app_secret: optional_env("FACEBOOK_APP_SECRET"),
             facebook_callback_url: optional_env("FACEBOOK_CALLBACK_URL"),
+            tiktok_client_key: optional_env("TIKTOK_CLIENT_KEY"),
+            tiktok_client_secret: optional_env("TIKTOK_CLIENT_SECRET"),
+            tiktok_callback_url: optional_env("TIKTOK_CALLBACK_URL"),
             dripdrop_internal_url: optional_env("DRIPDROP_INTERNAL_URL"),
             dripdrop_internal_api_key: optional_env("DRIPDROP_INTERNAL_API_KEY")
                 .or_else(|| optional_env("INTERNAL_API_KEY")),
@@ -155,6 +164,18 @@ impl Config {
                 ambassador_icon_url: env_or(
                     "BADGE_AMBASSADOR_ICON_URL",
                     "https://assets.mysocial.network/badges/ambassador-icon.png",
+                ),
+                verified_tiktok_description: env_or(
+                    "BADGE_VERIFIED_TIKTOK_DESCRIPTION",
+                    "Verified TikTok account linked to this wallet",
+                ),
+                verified_tiktok_media_url: env_or(
+                    "BADGE_VERIFIED_TIKTOK_MEDIA_URL",
+                    "https://assets.mysocial.network/badges/verified-tiktok.png",
+                ),
+                verified_tiktok_icon_url: env_or(
+                    "BADGE_VERIFIED_TIKTOK_ICON_URL",
+                    "https://assets.mysocial.network/badges/verified-tiktok-icon.png",
                 ),
             },
         })

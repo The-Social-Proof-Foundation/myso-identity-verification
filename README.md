@@ -94,6 +94,19 @@ Scopes: `public_profile`, `user_friends`. Graph `GET /me/friends` only returns f
 
 `POST /oauth/facebook/connect` authenticates the wallet from the session JWT. Unlike X, it does **not** require an indexer / on-chain profile. Body `profile_id` is optional (accepted for older clients) and is not used to authorize the link.
 
+### TikTok Login Kit (verified TikTok + followers)
+
+| Variable | Purpose |
+|----------|---------|
+| `TIKTOK_CLIENT_KEY` + `TIKTOK_CLIENT_SECRET` | Login Kit (web) credentials |
+| `TIKTOK_CALLBACK_URL` | Must match a registered redirect URI (https, no query string) |
+
+Scopes: `user.info.basic`, `user.info.profile` (username), `user.info.stats` (follower_count). The last two need TikTok app review; in sandbox only allowlisted TikTok accounts can log in.
+
+On callback the service binds the TikTok `open_id` to the wallet, reports followers to DripDrop (`provider: "tiktok"`), and mints `verified_tiktok_account` with the generic `platform::mint_ecosystem_badge` — no TikTok-specific Move code. Because that badge has no on-chain subject, **one TikTok account per wallet is enforced in Redis** (`tiktok_owner:<open_id>`, `tiktok_wallet:<wallet>`, never expiring). Run Redis with persistence (AOF) — losing those keys would let a second wallet verify the same account.
+
+Register `https://<host>/tiktok/webhook` for `authorization.removed`; the service verifies `TikTok-Signature` (HMAC-SHA256 with the client secret) and deletes the stored grant. The badge and binding stay.
+
 Create an OAuth 2.0 Web App (Confidential Client) in the X Developer Portal with callback URL matching `X_CALLBACK_URL` and scopes: `tweet.read`, `users.read`, `follows.read`, `offline.access`.
 
 ### X OAuth callback responses
@@ -123,6 +136,13 @@ Always start a fresh flow with `POST /oauth/x/connect` and open the returned `au
 | GET | `/verification/facebook?address=0x...` | `{ connected, facebook_id, facebook_name }` from Redis |
 | POST | `/facebook/data-deletion` | Meta data-deletion callback (`signed_request`) |
 | GET | `/facebook/data-deletion?code=` | Deletion confirmation page |
+| POST | `/oauth/tiktok/connect` | Start TikTok Login (session JWT) |
+| GET | `/oauth/tiktok/callback` | Bind TikTok account, report followers, mint `verified_tiktok_account` |
+| POST | `/oauth/tiktok/disconnect` | Revoke and forget the TikTok grant (badge stays) |
+| GET | `/verification/tiktok?address=0x...` | `{ verified_tiktok_account, connected, tiktok_username, tiktok_display_name }` |
+| POST | `/verification/tiktok/metrics` | Re-read TikTok followers and report to DripDrop (session JWT) |
+| POST | `/tiktok/webhook` | TikTok `authorization.removed` |
+| GET | `/verification/tiktok/wallet?username=` | PoC oracle only (`X-PoC-Service-Secret`): wallet of the verified TikTok account with this username |
 | GET | `/verification/x?address=0x...` | Read verification status from indexer |
 | GET | `/social-graph/x/matches?address=0x...` | Match X following to MySocial profiles (requires prior X OAuth) |
 | POST | `/campaigns/share/start` | Enqueue share campaign (early_adopter / ambassador) |
@@ -188,6 +208,7 @@ NEXT_PUBLIC_IDENTITY_VERIFICATION_API_URL=https://identity-verification.testnet.
 | Badge | `badge_name` |
 |-------|--------------|
 | Verified X Account | `verified_x_account` |
+| Verified TikTok Account | `verified_tiktok_account` |
 | Early Adopter | `early_adopter` |
 | Ambassador | `ambassador` |
 

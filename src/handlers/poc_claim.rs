@@ -77,6 +77,22 @@ fn ensure_poc_claim_enabled(state: &AppState) -> Result<(), ServiceError> {
     Ok(())
 }
 
+/// Service-only endpoints: a matching `X-PoC-Service-Secret` is required.
+pub(crate) fn require_service_secret(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), ServiceError> {
+    let provided = headers
+        .get("x-poc-service-secret")
+        .and_then(|v| v.to_str().ok());
+    match (provided, state.config.poc_service_secret.as_deref()) {
+        (Some(p), Some(expected)) if p == expected => Ok(()),
+        _ => Err(ServiceError::Unauthorized(
+            "invalid X-PoC-Service-Secret".into(),
+        )),
+    }
+}
+
 async fn authorize_session_or_service(
     state: &AppState,
     headers: &HeaderMap,

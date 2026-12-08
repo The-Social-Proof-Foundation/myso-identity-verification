@@ -21,7 +21,11 @@ use crate::config::{BadgeAssets, Config};
 
 /// Ecosystem badge names (the on-chain badge id is `ecosystem_badge_<name>`).
 pub const VERIFIED_X_BADGE: &str = "verified_x_account";
+/// Minted with the generic `platform::mint_ecosystem_badge`; the TikTok account binding lives
+/// in this service (`tiktok_tokens`), not on chain.
+pub const VERIFIED_TIKTOK_BADGE: &str = "verified_tiktok_account";
 const BADGE_TYPE_VERIFIED_X: u8 = 1;
+const BADGE_TYPE_VERIFIED_ACCOUNT: u8 = BADGE_TYPE_VERIFIED_X;
 const BADGE_TYPE_SHARE_CAMPAIGN: u8 = 2;
 
 /// `platform` module abort codes for soulbound badge minting.
@@ -108,6 +112,30 @@ impl Relayer {
                 media_url: assets.verified_x_media_url.clone(),
                 icon_url: assets.verified_x_icon_url.clone(),
                 badge_type: BADGE_TYPE_VERIFIED_X,
+            },
+        )?;
+        self.execute_mint(ptb).await
+    }
+
+    /// Mint the soulbound Verified TikTok badge into `wallet` (generic ecosystem badge mint).
+    pub async fn mint_verified_tiktok(
+        &self,
+        wallet: &str,
+    ) -> Result<MySoTransactionBlockResponse, BadgeMintError> {
+        let assets = &self.config.badge_assets;
+        let recipient = parse_wallet(wallet)?;
+        let cap_ref = self.cap_ref().await?;
+        let ptb = ChainPtb::build_mint_ecosystem_badge(
+            self.package_id,
+            cap_ref,
+            self.badge_registry,
+            recipient,
+            BadgeFields {
+                name: VERIFIED_TIKTOK_BADGE.to_string(),
+                description: assets.verified_tiktok_description.clone(),
+                media_url: assets.verified_tiktok_media_url.clone(),
+                icon_url: assets.verified_tiktok_icon_url.clone(),
+                badge_type: BADGE_TYPE_VERIFIED_ACCOUNT,
             },
         )?;
         self.execute_mint(ptb).await
