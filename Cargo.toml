@@ -28,9 +28,9 @@ serde_json = "1"
 sha2 = "0.10"
 # Pin allocative to match myso-core lockfile; 0.3.6 pulls hashbrown 0.16 and breaks starlark_map.
 allocative = "=0.3.4"
-move-core-types = { path = "../myso-core/external-crates/move/crates/move-core-types" }
-myso-sdk = { path = "../myso-core/crates/myso-sdk" }
-shared-crypto = { path = "../myso-core/crates/shared-crypto" }
+move-core-types = { git = "https://github.com/the-social-proof-foundation/myso-core", rev = "6053685f29be48f1e01f4c39dc4b0a87691af50a", package = "move-core-types" }
+myso-sdk = { git = "https://github.com/the-social-proof-foundation/myso-core", rev = "6053685f29be48f1e01f4c39dc4b0a87691af50a", package = "myso-sdk" }
+shared-crypto = { git = "https://github.com/the-social-proof-foundation/myso-core", rev = "6053685f29be48f1e01f4c39dc4b0a87691af50a", package = "shared-crypto" }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
