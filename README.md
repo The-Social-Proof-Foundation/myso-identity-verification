@@ -78,6 +78,10 @@ Only OAuth app credentials are required:
 | `X_CLIENT_ID` + `X_CLIENT_SECRET` | OAuth 2.0 app credentials for `/oauth/x/connect` and `/oauth/x/callback` |
 | `X_CALLBACK_URL` | OAuth redirect URI registered in the X Developer Portal |
 
+### Returning to the app
+
+The connect endpoints (`/oauth/x/connect`, `/oauth/tiktok/connect`, `/oauth/facebook/connect`) take an optional `return_to` in the JSON body, such as `dripdrop://identity-verification/complete`. After the callback, the result page sends the browser there with `provider`, `status` (`ok` or `error`) and, on error, `message`. A mobile sign-in sheet (`ASWebAuthenticationSession` on iOS) listening for that scheme closes itself. Only schemes in `APP_RETURN_SCHEMES` (comma-separated, default `dripdrop`) are accepted.
+
 After OAuth, refresh tokens are stored in Redis (encrypted) and used server-side for tweet lookups, following lists, and 24h re-checks. Clients never pass X access tokens to this service.
 
 ### Facebook Login (friends)

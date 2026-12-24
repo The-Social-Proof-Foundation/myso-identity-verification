@@ -10,7 +10,10 @@ use serde::Serialize;
 
 use crate::dripdrop::SocialAccountMetrics;
 use crate::error::ServiceError;
-use crate::handlers::oauth::{callback_html_page, wants_json, CallbackQuery, ConnectResponse};
+use crate::handlers::oauth::{
+    app_return_url, callback_html_page_returning, validate_return_to, wants_json, CallbackQuery,
+    ConnectRequest, ConnectResponse,
+};
 use crate::handlers::verification::VerificationQuery;
 use crate::indexer::IndexerClient;
 use crate::oauth::tiktok::TikTokOAuthClient;
@@ -43,10 +46,19 @@ fn tiktok_oauth(state: &AppState) -> Result<&TikTokOAuthClient, ServiceError> {
 pub async fn tiktok_connect(
     State(state): State<AppState>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<ConnectResponse>, ServiceError> {
     let oauth = tiktok_oauth(&state)?;
     let session = state.sessions.validate_headers(&headers).await?;
-    let authorize_url = oauth.build_authorize_url(&session.wallet_address)?;
+    // The body is optional (older clients send none or `{}`).
+    let request: ConnectRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        ConnectRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ServiceError::bad_request(format!("invalid connect body: {e}")))?
+    };
+    let return_to = validate_return_to(&state.config.app_return_schemes, request.return_to.as_deref())?;
+    let authorize_url = oauth.build_authorize_url(&session.wallet_address, return_to)?;
     Ok(Json(ConnectResponse { authorize_url }))
 }
 
@@ -57,14 +69,22 @@ pub async fn tiktok_callback(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
+    // Read before the exchange so a failed one can still send the browser back to the app.
+    let return_to = tiktok_oauth(&state)
+        .ok()
+        .zip(query.state.as_deref())
+        .and_then(|(oauth, s)| oauth.decode_state(s).ok())
+        .and_then(|claims| claims.return_to);
+    let return_to = return_to.as_deref();
     match tiktok_callback_inner(&state, query).await {
-        Ok(body) => callback_response(&headers, StatusCode::OK, body),
+        Ok(body) => callback_response(&headers, StatusCode::OK, body, return_to),
         Err(err) => {
             let status = err.status_code();
             callback_response(
                 &headers,
                 status,
                 serde_json::json!({ "error": err.message() }),
+                return_to,
             )
         }
     }
@@ -167,7 +187,12 @@ async fn mint_badge_if_missing(
     }
 }
 
-fn callback_response(headers: &HeaderMap, status: StatusCode, body: serde_json::Value) -> Response {
+fn callback_response(
+    headers: &HeaderMap,
+    status: StatusCode,
+    body: serde_json::Value,
+    return_to: Option<&str>,
+) -> Response {
     if wants_json(headers) {
         return (status, Json(body)).into_response();
     }
@@ -199,7 +224,10 @@ fn callback_response(headers: &HeaderMap, status: StatusCode, body: serde_json::
     } else {
         "TikTok verification failed"
     };
-    let mut response = callback_html_page(title, &heading, &detail, ok).into_response();
+    let return_url = return_to.and_then(|r| app_return_url(r, "tiktok", ok, Some(&detail)));
+    let mut response =
+        callback_html_page_returning(title, &heading, &detail, ok, return_url.as_deref())
+            .into_response();
     *response.status_mut() = status;
     response
         .headers_mut()

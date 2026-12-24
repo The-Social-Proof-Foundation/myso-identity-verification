@@ -11,7 +11,10 @@ use serde::Deserialize;
 use crate::error::ServiceError;
 use crate::facebook_signed_request::parse_signed_request;
 use crate::facebook_tokens::FacebookTokenStore;
-use crate::handlers::oauth::{CallbackQuery, ConnectRequest, ConnectResponse};
+use crate::handlers::oauth::{
+    app_return_url, callback_html_page, callback_html_page_returning, validate_return_to,
+    wants_json, CallbackQuery, ConnectRequest, ConnectResponse,
+};
 use crate::handlers::verification::VerificationQuery;
 use crate::state::AppState;
 
@@ -42,79 +45,12 @@ fn facebook_ready(state: &AppState) -> Result<(), ServiceError> {
     Ok(())
 }
 
-fn wants_json(headers: &HeaderMap) -> bool {
-    let accept = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let accepts_json = accept
-        .split(',')
-        .any(|part| part.trim().starts_with("application/json"));
-    let accepts_html = accept
-        .split(',')
-        .any(|part| part.trim().starts_with("text/html"));
-    accepts_json && !accepts_html
-}
-
-fn escape_html(raw: &str) -> String {
-    raw.chars()
-        .map(|c| match c {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            '"' => "&quot;".to_string(),
-            '\'' => "&#39;".to_string(),
-            other => other.to_string(),
-        })
-        .collect()
-}
-
-fn callback_html_page(title: &str, heading: &str, detail: &str, ok: bool) -> Html<String> {
-    let accent = if ok { "#22c55e" } else { "#ef4444" };
-    let safe_title = escape_html(title);
-    let safe_heading = escape_html(heading);
-    let safe_detail = escape_html(detail);
-    Html(format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{safe_title}</title>
-  <style>
-    :root {{ color-scheme: dark; }}
-    body {{
-      margin: 0; min-height: 100vh; display: grid; place-items: center;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #0b0b0f; color: #f5f5f7; padding: 24px;
-    }}
-    main {{
-      max-width: 420px; width: 100%; text-align: center;
-      border: 1px solid #222; border-radius: 16px; padding: 28px 22px;
-      background: #121218;
-    }}
-    .dot {{
-      width: 12px; height: 12px; border-radius: 999px; background: {accent};
-      display: inline-block; margin-bottom: 14px;
-    }}
-    h1 {{ font-size: 1.25rem; margin: 0 0 10px; font-weight: 650; }}
-    p {{ margin: 0; line-height: 1.45; color: #b0b0b8; font-size: 0.95rem; }}
-    .hint {{ margin-top: 18px; font-size: 0.85rem; color: #7d7d88; }}
-  </style>
-</head>
-<body>
-  <main>
-    <span class="dot" aria-hidden="true"></span>
-    <h1>{safe_heading}</h1>
-    <p>{safe_detail}</p>
-    <p class="hint">You can close this window and return to the app.</p>
-  </main>
-</body>
-</html>"#
-    ))
-}
-
-fn callback_response(headers: &HeaderMap, status: StatusCode, body: serde_json::Value) -> Response {
+fn callback_response(
+    headers: &HeaderMap,
+    status: StatusCode,
+    body: serde_json::Value,
+    return_to: Option<&str>,
+) -> Response {
     if wants_json(headers) {
         return (status, Json(body)).into_response();
     }
@@ -141,7 +77,8 @@ fn callback_response(headers: &HeaderMap, status: StatusCode, body: serde_json::
         ("Couldn’t connect Facebook".to_string(), err.to_string(), false)
     };
 
-    let mut response = callback_html_page(
+    let return_url = return_to.and_then(|r| app_return_url(r, "facebook", ok, Some(&detail)));
+    let mut response = callback_html_page_returning(
         if ok {
             "Facebook connected"
         } else {
@@ -150,6 +87,7 @@ fn callback_response(headers: &HeaderMap, status: StatusCode, body: serde_json::
         &heading,
         &detail,
         ok,
+        return_url.as_deref(),
     )
     .into_response();
     *response.status_mut() = status;
@@ -171,8 +109,12 @@ pub async fn facebook_connect(
     let session = state.sessions.validate_headers(&headers).await?;
     // Wallet session is enough — Facebook link is off-chain (Redis + dripdrop).
     // `profile_id` in the body is optional and only echoed into OAuth state.
-    let authorize_url =
-        facebook_oauth.build_authorize_url(&body.profile_id, &session.wallet_address)?;
+    let return_to = validate_return_to(&state.config.app_return_schemes, body.return_to.as_deref())?;
+    let authorize_url = facebook_oauth.build_authorize_url(
+        &body.profile_id,
+        &session.wallet_address,
+        return_to,
+    )?;
     Ok(Json(ConnectResponse { authorize_url }))
 }
 
@@ -181,8 +123,16 @@ pub async fn facebook_callback(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
+    // Read before the exchange so a failed one can still send the browser back to the app.
+    let return_to = state
+        .facebook_oauth
+        .as_ref()
+        .zip(query.state.as_deref())
+        .and_then(|(oauth, s)| oauth.decode_state(s).ok())
+        .and_then(|claims| claims.return_to);
+    let return_to = return_to.as_deref();
     match facebook_callback_inner(&state, query).await {
-        Ok(body) => callback_response(&headers, StatusCode::OK, body),
+        Ok(body) => callback_response(&headers, StatusCode::OK, body, return_to),
         Err(err) => {
             let (status, message) = match &err {
                 ServiceError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
@@ -194,7 +144,12 @@ pub async fn facebook_callback(
                     (StatusCode::INTERNAL_SERVER_ERROR, inner.to_string())
                 }
             };
-            callback_response(&headers, status, serde_json::json!({ "error": message }))
+            callback_response(
+                &headers,
+                status,
+                serde_json::json!({ "error": message }),
+                return_to,
+            )
         }
     }
 }

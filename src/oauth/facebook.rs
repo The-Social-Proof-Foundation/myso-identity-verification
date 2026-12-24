@@ -18,6 +18,9 @@ pub struct FacebookOAuthStateClaims {
     pub profile_id: String,
     pub wallet_address: String,
     pub exp: u64,
+    /// App URL the result page returns to (validated at connect time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +68,7 @@ impl FacebookOAuthClient {
         &self,
         profile_id: &str,
         wallet_address: &str,
+        return_to: Option<String>,
     ) -> Result<String, ServiceError> {
         let exp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -78,6 +82,7 @@ impl FacebookOAuthClient {
                 profile_id: profile_id.to_string(),
                 wallet_address: wallet_address.to_lowercase(),
                 exp,
+                return_to,
             },
             &self.state_key,
         )
@@ -195,7 +200,7 @@ mod tests {
             reqwest::Client::new(),
         );
         let url = client
-            .build_authorize_url("", "0xABC")
+            .build_authorize_url("", "0xABC", None)
             .expect("authorize url");
         let parsed = Url::parse(&url).expect("url");
         let state = parsed

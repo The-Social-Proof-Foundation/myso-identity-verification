@@ -27,6 +27,9 @@ pub struct TikTokOAuthStateClaims {
     pub wallet_address: String,
     pub provider: String,
     pub exp: u64,
+    /// App URL the result page returns to (validated at connect time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,7 +84,11 @@ impl TikTokOAuthClient {
         &self.client_secret
     }
 
-    pub fn build_authorize_url(&self, wallet_address: &str) -> Result<String, ServiceError> {
+    pub fn build_authorize_url(
+        &self,
+        wallet_address: &str,
+        return_to: Option<String>,
+    ) -> Result<String, ServiceError> {
         let exp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -93,6 +100,7 @@ impl TikTokOAuthClient {
                 wallet_address: wallet_address.to_lowercase(),
                 provider: STATE_PROVIDER.to_string(),
                 exp,
+                return_to,
             },
             &EncodingKey::from_secret(self.state_secret.as_bytes()),
         )
@@ -230,7 +238,7 @@ mod tests {
 
     #[test]
     fn authorize_url_has_client_key_scopes_and_state() {
-        let url = Url::parse(&client().build_authorize_url("0xABC").unwrap()).unwrap();
+        let url = Url::parse(&client().build_authorize_url("0xABC", None).unwrap()).unwrap();
         let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(q["client_key"], "ck");
         assert_eq!(q["response_type"], "code");
@@ -253,6 +261,7 @@ mod tests {
                 wallet_address: "0xabc".into(),
                 provider: "facebook".into(),
                 exp: u64::MAX / 2,
+                return_to: None,
             },
             &EncodingKey::from_secret(c.state_secret.as_bytes()),
         )

@@ -7,16 +7,22 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
+use url::Url;
+
 use crate::error::ServiceError;
 use crate::relayer::{BadgeMintError, VERIFIED_X_BADGE};
 use crate::state::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ConnectRequest {
     /// Ignored: X and Facebook linking are wallet-keyed (the Verified X badge is minted into the
     /// session wallet). Kept so older clients that still send it don't fail to decode.
     #[serde(default)]
     pub profile_id: String,
+    /// App URL (allowed scheme only) the result page sends the browser back to, so a mobile
+    /// sign-in sheet can close itself.
+    #[serde(default)]
+    pub return_to: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -113,11 +119,79 @@ fn escape_html(raw: &str) -> String {
         .collect()
 }
 
+/// Checks a connect request's `return_to` against `APP_RETURN_SCHEMES`. Empty means none.
+pub(crate) fn validate_return_to(
+    allowed_schemes: &[String],
+    raw: Option<&str>,
+) -> Result<Option<String>, ServiceError> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let url = Url::parse(raw).map_err(|_| ServiceError::bad_request("return_to is not a valid URL"))?;
+    let scheme = url.scheme().to_ascii_lowercase();
+    if !allowed_schemes.iter().any(|allowed| *allowed == scheme) {
+        return Err(ServiceError::bad_request(format!(
+            "return_to scheme \"{scheme}\" is not allowed"
+        )));
+    }
+    Ok(Some(url.to_string()))
+}
+
+/// The app URL for a finished callback: `return_to` plus `provider`, `status` and, on error,
+/// `message`. `None` when `return_to` does not parse (it was validated at connect time).
+pub(crate) fn app_return_url(
+    return_to: &str,
+    provider: &str,
+    ok: bool,
+    message: Option<&str>,
+) -> Option<String> {
+    let mut url = Url::parse(return_to).ok()?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("provider", provider);
+        qp.append_pair("status", if ok { "ok" } else { "error" });
+        if let (false, Some(message)) = (ok, message) {
+            qp.append_pair("message", message);
+        }
+    }
+    Some(url.to_string())
+}
+
 pub(crate) fn callback_html_page(title: &str, heading: &str, detail: &str, ok: bool) -> Html<String> {
+    callback_html_page_returning(title, heading, detail, ok, None)
+}
+
+/// The result page. With `return_url` it also sends the browser back to the app at once
+/// (meta refresh and script), keeping a link in case the browser blocks that.
+pub(crate) fn callback_html_page_returning(
+    title: &str,
+    heading: &str,
+    detail: &str,
+    ok: bool,
+    return_url: Option<&str>,
+) -> Html<String> {
     let accent = if ok { "#22c55e" } else { "#ef4444" };
     let safe_title = escape_html(title);
     let safe_heading = escape_html(heading);
     let safe_detail = escape_html(detail);
+    let (redirect_head, hint, redirect_script) = match return_url {
+        Some(url) => {
+            let safe_url = escape_html(url);
+            let js_url = serde_json::to_string(url)
+                .unwrap_or_else(|_| "\"\"".into())
+                .replace('<', "\\u003c");
+            (
+                format!(r#"<meta http-equiv="refresh" content="0;url={safe_url}" />"#),
+                format!(r#"<a class="hint" href="{safe_url}">Return to the app</a>"#),
+                format!("<script>window.location.replace({js_url});</script>"),
+            )
+        }
+        None => (
+            String::new(),
+            r#"<p class="hint">You can close this window and return to the app.</p>"#.to_string(),
+            String::new(),
+        ),
+    };
     Html(format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -125,6 +199,7 @@ pub(crate) fn callback_html_page(title: &str, heading: &str, detail: &str, ok: b
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{safe_title}</title>
+  {redirect_head}
   <style>
     :root {{ color-scheme: dark; }}
     body {{
@@ -143,7 +218,8 @@ pub(crate) fn callback_html_page(title: &str, heading: &str, detail: &str, ok: b
     }}
     h1 {{ font-size: 1.25rem; margin: 0 0 10px; font-weight: 650; }}
     p {{ margin: 0; line-height: 1.45; color: #b0b0b8; font-size: 0.95rem; }}
-    .hint {{ margin-top: 18px; font-size: 0.85rem; color: #7d7d88; }}
+    .hint {{ display: block; margin-top: 18px; font-size: 0.85rem; color: #7d7d88; }}
+    a.hint {{ color: #d6f59a; text-decoration: none; font-weight: 600; }}
   </style>
 </head>
 <body>
@@ -151,8 +227,9 @@ pub(crate) fn callback_html_page(title: &str, heading: &str, detail: &str, ok: b
     <span class="dot" aria-hidden="true"></span>
     <h1>{safe_heading}</h1>
     <p>{safe_detail}</p>
-    <p class="hint">You can close this window and return to the app.</p>
+    {hint}
   </main>
+  {redirect_script}
 </body>
 </html>"#
     ))
@@ -162,6 +239,7 @@ fn callback_response(
     headers: &HeaderMap,
     status: StatusCode,
     body: serde_json::Value,
+    return_to: Option<&str>,
 ) -> Response {
     if wants_json(headers) {
         return (status, Json(body)).into_response();
@@ -193,7 +271,8 @@ fn callback_response(
         )
     };
 
-    let mut response = callback_html_page(
+    let return_url = return_to.and_then(|r| app_return_url(r, "x", ok, Some(&detail)));
+    let mut response = callback_html_page_returning(
         if ok {
             "X verification complete"
         } else {
@@ -202,6 +281,7 @@ fn callback_response(
         &heading,
         &detail,
         ok,
+        return_url.as_deref(),
     )
     .into_response();
     *response.status_mut() = status;
@@ -217,12 +297,12 @@ pub async fn x_connect(
     headers: HeaderMap,
     Json(body): Json<ConnectRequest>,
 ) -> Result<Json<ConnectResponse>, ServiceError> {
-    let _ = body;
     let session = state.sessions.validate_headers(&headers).await?;
+    let return_to = validate_return_to(&state.config.app_return_schemes, body.return_to.as_deref())?;
     // The badge is minted into the session wallet; a profile is not required.
     let (authorize_url, _verifier) = state
         .x_oauth
-        .build_authorize_url(&session.wallet_address)?;
+        .build_authorize_url(&session.wallet_address, return_to)?;
 
     Ok(Json(ConnectResponse { authorize_url }))
 }
@@ -232,8 +312,15 @@ pub async fn x_callback(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
+    // Read before the exchange so a failed one can still send the browser back to the app.
+    let return_to = query
+        .state
+        .as_deref()
+        .and_then(|s| state.x_oauth.decode_state(s).ok())
+        .and_then(|claims| claims.return_to);
+    let return_to = return_to.as_deref();
     match x_callback_inner(&state, query).await {
-        Ok(body) => callback_response(&headers, StatusCode::OK, body),
+        Ok(body) => callback_response(&headers, StatusCode::OK, body, return_to),
         Err(err) => {
             let (status, message) = match &err {
                 ServiceError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
@@ -249,6 +336,7 @@ pub async fn x_callback(
                 &headers,
                 status,
                 serde_json::json!({ "error": message }),
+                return_to,
             )
         }
     }
@@ -442,5 +530,55 @@ mod tests {
             map_badge_mint_error(BadgeMintError::WalletHasXHandle, "alice"),
             ServiceError::Conflict(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod return_to_tests {
+    use super::*;
+
+    fn schemes() -> Vec<String> {
+        vec!["dripdrop".to_string()]
+    }
+
+    #[test]
+    fn return_to_accepts_allowed_scheme_only() {
+        let ok = validate_return_to(&schemes(), Some("DripDrop://identity-verification/complete"))
+            .unwrap()
+            .unwrap();
+        assert!(ok.starts_with("dripdrop://identity-verification/complete"));
+        assert!(validate_return_to(&schemes(), None).unwrap().is_none());
+        assert!(validate_return_to(&schemes(), Some("  ")).unwrap().is_none());
+        assert!(validate_return_to(&schemes(), Some("https://evil.example/")).is_err());
+        assert!(validate_return_to(&schemes(), Some("javascript:alert(1)")).is_err());
+        assert!(validate_return_to(&schemes(), Some("not a url")).is_err());
+    }
+
+    #[test]
+    fn app_return_url_carries_result() {
+        let ok = app_return_url("dripdrop://identity-verification/complete", "x", true, Some("hi"))
+            .unwrap();
+        assert_eq!(ok, "dripdrop://identity-verification/complete?provider=x&status=ok");
+        let err = app_return_url("dripdrop://identity-verification/complete", "tiktok", false, Some("a & b"))
+            .unwrap();
+        assert_eq!(
+            err,
+            "dripdrop://identity-verification/complete?provider=tiktok&status=error&message=a+%26+b"
+        );
+    }
+
+    #[test]
+    fn page_redirects_only_with_return_url() {
+        let plain = callback_html_page("t", "h", "d", true).0;
+        assert!(!plain.contains("http-equiv=\"refresh\""));
+        assert!(plain.contains("You can close this window"));
+
+        let url = "dripdrop://identity-verification/complete?provider=x&status=ok";
+        let page = callback_html_page_returning("t", "h", "d", true, Some(url)).0;
+        assert!(page.contains(
+            "content=\"0;url=dripdrop://identity-verification/complete?provider=x&amp;status=ok\""
+        ));
+        assert!(page.contains(&format!("window.location.replace(\"{url}\")")));
+        assert!(page.contains("Return to the app"));
     }
 }

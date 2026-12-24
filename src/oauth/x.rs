@@ -29,6 +29,9 @@ pub struct OAuthStateClaims {
     pub identity_hash: Option<String>,
     #[serde(default)]
     pub beneficiary_id: Option<String>,
+    /// App URL the result page returns to (validated at connect time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +67,7 @@ impl XOAuthClient {
     pub fn build_authorize_url(
         &self,
         wallet_address: &str,
+        return_to: Option<String>,
     ) -> Result<(String, String), ServiceError> {
         let code_verifier = generate_code_verifier();
         let code_challenge = code_challenge_s256(&code_verifier);
@@ -82,6 +86,7 @@ impl XOAuthClient {
                 flow: "profile".to_string(),
                 identity_hash: None,
                 beneficiary_id: None,
+                return_to,
             },
             &self.state_key,
         )
@@ -125,6 +130,7 @@ impl XOAuthClient {
                 flow: "poc_claim".to_string(),
                 identity_hash: Some(identity_hash.to_string()),
                 beneficiary_id: Some(beneficiary_id.to_string()),
+                return_to: None,
             },
             &self.state_key,
         )

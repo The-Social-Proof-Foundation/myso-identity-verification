@@ -57,6 +57,9 @@ pub struct Config {
     pub profile_url_template: String,
     pub allow_poc_claim_attestation: bool,
     pub poc_service_secret: Option<String>,
+    /// URL schemes an app may ask the OAuth callback page to send the browser back to
+    /// (`return_to` on the connect endpoints). Lowercase, without `:`.
+    pub app_return_schemes: Vec<String>,
 }
 
 impl Config {
@@ -128,6 +131,12 @@ impl Config {
                 .parse()
                 .unwrap_or(true),
             poc_service_secret: env::var("POC_SERVICE_SECRET").ok().filter(|s| !s.trim().is_empty()),
+            app_return_schemes: parse_csv(
+                env::var("APP_RETURN_SCHEMES").unwrap_or_else(|_| "dripdrop".into()),
+            )
+            .into_iter()
+            .map(|s| s.trim_end_matches(':').to_ascii_lowercase())
+            .collect(),
             badge_assets: BadgeAssets {
                 verified_x_description: env_or(
                     "BADGE_VERIFIED_X_DESCRIPTION",
